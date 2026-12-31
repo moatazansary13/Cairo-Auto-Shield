@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "rewrites": [
+    {
+      "source": "/api/:group/:action",
+      "destination": "/api/dispatch?route=:group/:action"
+    },
+    {
+      "source": "/api/:action",
+      "destination": "/api/dispatch?route=:action"
+    }
+  ]
+}

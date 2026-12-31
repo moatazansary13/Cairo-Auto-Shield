@@ -1,0 +1,89 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isCompany() {
+      return isSignedIn() && userData().role == 'company';
+    }
+
+    function isTruck() {
+      return isSignedIn() && userData().role == 'truck';
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Users: customers read own, company reads all.
+    // Role, applicationStatus, insuranceId, and plan fields are server-only.
+    // Users can complete their address once and update their own FCM tokens.
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isCompany();
+      allow create: if false;
+      allow update: if isOwner(uid)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['address', 'fcmTokens', 'updatedAt'])
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['address'])
+          || (
+            (!('address' in resource.data) || resource.data.address == null
+              || resource.data.address == '')
+            && request.resource.data.address is string
+            && request.resource.data.address.size() >= 5
+            && request.resource.data.address.size() <= 500
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Mechanic shops: readable by any signed-in user, writable only by server/seed.
+    match /mechanicShops/{shopId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    // Payments: customer reads own, company reads all. Server-only writes.
+    match /payments/{paymentId} {
+      allow read: if isSignedIn()
+        && (resource.data.uid == request.auth.uid || isCompany());
+      allow write: if false;
+    }
+
+    // Accidents: customer reads own, truck reads assigned, company reads all.
+    // All creates and status transitions go through the server.
+    match /accidents/{accidentId} {
+      allow read: if isSignedIn() && (
+        resource.data.customerId == request.auth.uid
+        || isCompany()
+        || (isTruck() && resource.data.assignedTruckId == request.auth.uid)
+      );
+      allow write: if false;
+    }
+
+    // Live truck locations: readable by customer/company/assigned truck;
+    // writable only by the assigned truck during active tow stages.
+    match /liveLocations/{accidentId} {
+      allow read: if isSignedIn() && (
+        isCompany()
+        || get(/databases/$(database)/documents/accidents/$(accidentId)).data.customerId == request.auth.uid
+        || (isTruck() && get(/databases/$(database)/documents/accidents/$(accidentId)).data.assignedTruckId == request.auth.uid)
+      );
+      allow write: if isTruck()
+        && get(/databases/$(database)/documents/accidents/$(accidentId)).data.assignedTruckId == request.auth.uid
+        && get(/databases/$(database)/documents/accidents/$(accidentId)).data.status in ['truck_on_way', 'to_mechanic']
+        && request.resource.data.truckId == request.auth.uid;
+    }
+
+    // Login rate limits: strictly server-only.
+    match /loginRateLimits/{key} {
+      allow read, write: if false;
+    }
+  }
+}
